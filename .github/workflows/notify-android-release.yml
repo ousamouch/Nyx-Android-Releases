@@ -3,6 +3,7 @@ name: Notify Android users about new APK releases
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,9 +20,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           API_URL: ${{ github.api_url }}
           REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          RELEASE_ID="$(jq -r '.release.id' "$GITHUB_EVENT_PATH")"
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            RELEASE_ID="$(jq -r '.release.id' "$GITHUB_EVENT_PATH")"
+          else
+            RELEASE_JSON="$(curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$API_URL/repos/$REPOSITORY/releases/latest")"
+            RELEASE_ID="$(jq -r '.id' <<< "$RELEASE_JSON")"
+          fi
           APK_COUNT=0
 
           # The release event can arrive just before the APK asset upload finishes.
@@ -122,6 +132,6 @@ jobs:
         run: |
           {
             echo "### Android release notification not sent"
-            echo "Add the repository Actions secret `FIREBASE_SERVICE_ACCOUNT_JSON` to enable automatic Firebase notifications."
+            echo "Add the repository Actions secret FIREBASE_SERVICE_ACCOUNT_JSON to enable automatic Firebase notifications."
             echo "Use the service account for the same Firebase project as the Android app and grant it Firebase Cloud Messaging send permission."
           } >> "$GITHUB_STEP_SUMMARY"
