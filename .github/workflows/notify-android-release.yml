@@ -47,6 +47,7 @@ jobs:
           fi
 
           PROJECT_ID="$(jq -r '.project_id' "$RUNNER_TEMP/nyx-firebase-service-account.json")"
+          rm -f "$RUNNER_TEMP/nyx-firebase-service-account.json"
           echo "project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
           echo "configured=true" >> "$GITHUB_OUTPUT"
 
