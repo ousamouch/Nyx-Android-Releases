@@ -1,0 +1,106 @@
+name: Notify Android users about new APK releases
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  notify-android-users:
+    name: Send Nyx Android release notification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that the published release contains an APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_COUNT="$(jq '[.release.assets[]? | select((.name | ascii_downcase) | endswith(".apk"))] | length' "$GITHUB_EVENT_PATH")"
+          if [[ "$APK_COUNT" -gt 0 ]]; then
+            echo "has_apk=true" >> "$GITHUB_OUTPUT"
+            echo "Found $APK_COUNT APK asset(s) in the published release."
+          else
+            echo "has_apk=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::This release has no APK asset. No Android notification will be sent."
+          fi
+
+      - name: Check Firebase service-account configuration
+        id: credentials
+        if: steps.apk.outputs.has_apk == 'true'
+        shell: bash
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${FIREBASE_SERVICE_ACCOUNT_JSON:-}" ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::FIREBASE_SERVICE_ACCOUNT_JSON is not configured in this repository."
+            exit 0
+          fi
+
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/nyx-firebase-service-account.json"
+          if ! jq -e '.project_id and .client_email and .private_key' "$RUNNER_TEMP/nyx-firebase-service-account.json" >/dev/null; then
+            echo "::error::FIREBASE_SERVICE_ACCOUNT_JSON is not a valid Firebase service-account JSON."
+            exit 1
+          fi
+
+          PROJECT_ID="$(jq -r '.project_id' "$RUNNER_TEMP/nyx-firebase-service-account.json")"
+          echo "project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate with Firebase
+        id: auth
+        if: steps.apk.outputs.has_apk == 'true' && steps.credentials.outputs.configured == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          token_format: access_token
+
+      - name: Send the Android update notification
+        if: steps.apk.outputs.has_apk == 'true' && steps.credentials.outputs.configured == 'true'
+        shell: bash
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT_ID: ${{ steps.credentials.outputs.project_id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          PAYLOAD="$(jq -n \
+            --arg title "Nyx Android update available" \
+            --arg body "Nyx Android ${RELEASE_TAG} is available. Tap to view the latest APK release." \
+            --arg url "https://github.com/ousamouch/Nyx-Android-Releases/releases/latest" \
+            '{
+              message: {
+                topic: "nyx-android-updates",
+                data: {
+                  title: $title,
+                  body: $body,
+                  url: $url,
+                  type: "android_release"
+                },
+                android: {
+                  priority: "HIGH",
+                  ttl: "86400s"
+                }
+              }
+            }')"
+
+          curl --fail-with-body --silent --show-error \
+            -X POST "https://fcm.googleapis.com/v1/projects/${PROJECT_ID}/messages:send" \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$PAYLOAD"
+
+          echo "A Nyx Android update notification was sent to topic nyx-android-updates."
+          echo "The notification opens https://github.com/ousamouch/Nyx-Android-Releases/releases/latest."
+
+      - name: Explain how to enable release notifications
+        if: steps.apk.outputs.has_apk == 'true' && steps.credentials.outputs.configured != 'true'
+        run: |
+          {
+            echo "### Android release notification not sent"
+            echo "Add the repository Actions secret `FIREBASE_SERVICE_ACCOUNT_JSON` to enable automatic Firebase notifications."
+            echo "Use the service account for the same Firebase project as the Android app and grant it Firebase Cloud Messaging send permission."
+          } >> "$GITHUB_STEP_SUMMARY"
